@@ -1,0 +1,6 @@
+{
+  "name": "Toma",
+  "description": "Estudio de grabación de pantalla con cámara con máscaras personalizables, captura de audio del sistema y micrófono, selección de área y exportación multiformato.",
+  "requestFramePermissions": ["camera", "microphone", "display-capture"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
