@@ -142,6 +142,7 @@ export default function App() {
   const [hasSystemAudioTrack, setHasSystemAudioTrack] = useState(false);
   const [hasCameraStream, setHasCameraStream] = useState(false);
   const [hasMicStream, setHasMicStream] = useState(false);
+  const [hideMirrorPreview, setHideMirrorPreview] = useState(false);
   const [sourceDimensions, setSourceDimensions] = useState({ width: 1920, height: 1080 });
 
   const [recordingState, setRecordingState] = useState<RecordingState>('idle');
@@ -160,6 +161,7 @@ export default function App() {
 
   // Refs for media streams, hidden video elements, canvas, and Web Audio mixer
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cameraPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const displayVideoRef = useRef<HTMLVideoElement | null>(null);
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null);
 
@@ -191,6 +193,7 @@ export default function App() {
   const isEditingAreaRef = useRef(isEditingArea);
   const hasDisplayRef = useRef(hasDisplayStream);
   const hasCameraRef = useRef(hasCameraStream);
+  const hideMirrorPreviewRef = useRef(hideMirrorPreview);
 
   useEffect(() => {
     cameraConfigRef.current = cameraConfig;
@@ -221,6 +224,10 @@ export default function App() {
   useEffect(() => {
     hasCameraRef.current = hasCameraStream;
   }, [hasCameraStream]);
+
+  useEffect(() => {
+    hideMirrorPreviewRef.current = hideMirrorPreview;
+  }, [hideMirrorPreview]);
 
   // Compute real output dimensions based on active source, crop area & resolution preset
   const outputDimensions = useMemo(() => {
@@ -414,6 +421,7 @@ export default function App() {
     setHasDisplayStream(false);
     setHasSystemAudioTrack(false);
     setIsEditingArea(false);
+    setHideMirrorPreview(false);
   }, []);
 
   const pickDisplayStream = useCallback(
@@ -539,8 +547,12 @@ export default function App() {
       displayStreamRef.current = stream;
 
       const videoTrack = stream.getVideoTracks()[0];
+      let detectedSurface: string | undefined;
       if (videoTrack) {
-        const settings = videoTrack.getSettings();
+        const settings = videoTrack.getSettings() as MediaTrackSettings & {
+          displaySurface?: string;
+        };
+        detectedSurface = settings.displaySurface;
         if (settings.width && settings.height) {
           setSourceDimensions({ width: settings.width, height: settings.height });
         }
@@ -578,10 +590,13 @@ export default function App() {
 
       setHasDisplayStream(true);
       if (mode === 'area') {
+        setHideMirrorPreview(false);
         setSavedCropBeforeEdit(cropAreaRef.current);
         setIsEditingArea(true);
       } else {
         setIsEditingArea(false);
+        // Automatically shield the visible screen preview when sharing the full monitor to avoid the infinite mirror tunnel
+        setHideMirrorPreview(detectedSurface === 'monitor');
       }
       void refreshDevices();
     },
@@ -864,46 +879,79 @@ export default function App() {
         ctx.fillRect(0, 0, width, height);
       }
 
-      // 2. Draw Masked Camera Overlay (draggable, resizable, adjustable opacity)
-      if (!editingArea && cam.enabled && hasCameraRef.current && cv && cv.readyState >= 2) {
+      // Helper to render the masked camera overlay cleanly onto any canvas context
+      const renderMaskedCamera = (targetCtx: CanvasRenderingContext2D) => {
+        if (!cam.enabled || !hasCameraRef.current || !cv || cv.readyState < 2) return;
         const box = getCameraBoxPixels(cam, width, height);
         const opacity = Math.max(0.1, Math.min(1, cam.opacity));
 
-        ctx.save();
-        ctx.globalAlpha = opacity;
+        targetCtx.save();
+        targetCtx.globalAlpha = opacity;
 
         // Soft drop shadow behind mask silhouette
         if (cam.shadow) {
-          ctx.save();
-          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-          ctx.shadowBlur = Math.max(12, Math.round(box.w * 0.08));
-          ctx.shadowOffsetY = Math.max(4, Math.round(box.w * 0.025));
-          traceCameraMaskPath(ctx, cam, box.x, box.y, box.w, box.h);
-          ctx.fillStyle = '#000000';
-          ctx.fill();
-          ctx.restore();
+          targetCtx.save();
+          targetCtx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+          targetCtx.shadowBlur = Math.max(12, Math.round(box.w * 0.08));
+          targetCtx.shadowOffsetY = Math.max(4, Math.round(box.w * 0.025));
+          traceCameraMaskPath(targetCtx, cam, box.x, box.y, box.w, box.h);
+          targetCtx.fillStyle = '#000000';
+          targetCtx.fill();
+          targetCtx.restore();
         }
 
         // Clipped video frame inside mask
-        ctx.save();
-        traceCameraMaskPath(ctx, cam, box.x, box.y, box.w, box.h);
-        ctx.clip();
-        drawVideoCover(ctx, cv, box.x, box.y, box.w, box.h, cam.mirrored);
-        ctx.restore();
+        targetCtx.save();
+        traceCameraMaskPath(targetCtx, cam, box.x, box.y, box.w, box.h);
+        targetCtx.clip();
+        drawVideoCover(targetCtx, cv, box.x, box.y, box.w, box.h, cam.mirrored);
+        targetCtx.restore();
 
         // Crisp border stroke around mask path
         if (cam.borderWidth > 0) {
-          ctx.save();
+          targetCtx.save();
           const scaledBorder = cam.borderWidth * (width / 1280);
-          traceCameraMaskPath(ctx, cam, box.x, box.y, box.w, box.h);
-          ctx.strokeStyle = cam.borderColor;
-          ctx.lineWidth = Math.max(1, scaledBorder);
-          ctx.lineJoin = 'round';
-          ctx.stroke();
-          ctx.restore();
+          traceCameraMaskPath(targetCtx, cam, box.x, box.y, box.w, box.h);
+          targetCtx.strokeStyle = cam.borderColor;
+          targetCtx.lineWidth = Math.max(1, scaledBorder);
+          targetCtx.lineJoin = 'round';
+          targetCtx.stroke();
+          targetCtx.restore();
         }
 
-        ctx.restore();
+        targetCtx.restore();
+      };
+
+      // 2. Draw Masked Camera Overlay onto main recording canvas
+      if (!editingArea) {
+        renderMaskedCamera(ctx);
+      }
+
+      // 3. When anti-mirror shield is visible, draw ONLY the masked camera on the shield canvas
+      if (hideMirrorPreviewRef.current && hasDisplayRef.current && !editingArea && mode !== 'camera-only') {
+        const previewCanvas = cameraPreviewCanvasRef.current;
+        if (previewCanvas) {
+          if (previewCanvas.width !== width || previewCanvas.height !== height) {
+            previewCanvas.width = width;
+            previewCanvas.height = height;
+          }
+          const pCtx = previewCanvas.getContext('2d');
+          if (pCtx) {
+            const grad = pCtx.createRadialGradient(
+              width * 0.5,
+              height * 0.45,
+              width * 0.08,
+              width * 0.5,
+              height * 0.5,
+              width * 0.72
+            );
+            grad.addColorStop(0, '#181B22');
+            grad.addColorStop(1, '#090A0D');
+            pCtx.fillStyle = grad;
+            pCtx.fillRect(0, 0, width, height);
+            renderMaskedCamera(pCtx);
+          }
+        }
       }
 
       rafId = requestAnimationFrame(renderFrame);
@@ -1246,6 +1294,9 @@ export default function App() {
               onUseCameraOnly={() => void handleUseCameraOnly()}
               captureError={captureError}
               onDismissError={() => setCaptureError(null)}
+              cameraPreviewCanvasRef={cameraPreviewCanvasRef}
+              hideMirrorPreview={hideMirrorPreview}
+              onToggleMirrorPreview={() => setHideMirrorPreview((prev) => !prev)}
             />
 
             <TransportBar

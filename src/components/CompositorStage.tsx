@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Copy, Crop, ExternalLink, Monitor, RotateCcw } from 'lucide-react';
+import { Camera, Check, Copy, Crop, ExternalLink, Eye, EyeOff, Monitor, RotateCcw } from 'lucide-react';
 import type {
   AreaAspectPreset,
   CameraConfig,
@@ -30,6 +30,9 @@ interface CompositorStageProps {
   onUseCameraOnly: () => void;
   captureError: { message: string; showOpenExternal?: boolean } | null;
   onDismissError: () => void;
+  cameraPreviewCanvasRef: React.RefObject<HTMLCanvasElement | null>;
+  hideMirrorPreview: boolean;
+  onToggleMirrorPreview: () => void;
 }
 
 type DragMode =
@@ -67,6 +70,9 @@ export const CompositorStage: React.FC<CompositorStageProps> = ({
   onUseCameraOnly,
   captureError,
   onDismissError,
+  cameraPreviewCanvasRef,
+  hideMirrorPreview,
+  onToggleMirrorPreview,
 }) => {
   const stageContainerRef = useRef<HTMLDivElement | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
@@ -181,6 +187,11 @@ export const CompositorStage: React.FC<CompositorStageProps> = ({
   }, [dragMode, onCameraConfigChange, onCropAreaChange, areaAspect, sourceDimensions]);
 
   const showStage = hasDisplayStream || hasCameraStream;
+  const shieldActive =
+    hideMirrorPreview &&
+    hasDisplayStream &&
+    !isEditingArea &&
+    captureMode !== 'camera-only';
   const cameraBox = getCameraBoxPixels(cameraConfig, boxSize.w, boxSize.h);
   const showCameraOverlayHandles =
     showStage &&
@@ -271,12 +282,54 @@ export const CompositorStage: React.FC<CompositorStageProps> = ({
           className={`block w-full h-full object-contain ${showStage ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
         />
 
+        {/* Anti-mirror shield: covers live screen mirror while keeping camera mask visible and main canvas recording */}
+        <div
+          className={`absolute inset-0 z-[5] bg-[#0B0C0E] transition-opacity duration-150 ${
+            shieldActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+          aria-hidden={!shieldActive}
+        >
+          <canvas
+            ref={cameraPreviewCanvasRef}
+            className="block w-full h-full object-contain"
+          />
+          <div className="pointer-events-none absolute inset-x-0 top-1/2 -translate-y-1/2 flex flex-col items-center text-center px-6">
+            <p className="text-sm font-medium text-[#F4F5F7]">
+              Vista previa de pantalla oculta para evitar el efecto espejo
+            </p>
+            <p className="mt-1.5 text-xs text-[#9BA1AD] max-w-md leading-relaxed">
+              Tu pantalla completa y tu cámara siguen grabándose normalmente en segundo plano.
+            </p>
+            <button
+              type="button"
+              onClick={onToggleMirrorPreview}
+              className="pointer-events-auto mt-4 inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#1A1D24] hover:bg-[#232732] border border-white/15 text-xs font-medium text-[#F4F5F7] transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              Mostrar vista previa
+            </button>
+          </div>
+        </div>
+
+        {/* Quick toggle to hide screen preview when not already shielded */}
+        {hasDisplayStream && !isEditingArea && captureMode !== 'camera-only' && !shieldActive && (
+          <button
+            type="button"
+            onClick={onToggleMirrorPreview}
+            className="absolute top-3 right-3 z-20 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-[#0B0C0E]/80 hover:bg-[#161920] border border-white/15 text-[11px] font-medium text-[#F4F5F7] backdrop-blur-sm transition-colors whitespace-nowrap cursor-pointer"
+            title="Ocultar vista previa para evitar el efecto espejo"
+          >
+            <EyeOff className="w-3.5 h-3.5" />
+            Ocultar vista previa
+          </button>
+        )}
+
         {/* Subtle recording border cue (strictly functional, live recording state) */}
         {recordingState === 'recording' && (
-          <div className="pointer-events-none absolute inset-0 ring-2 ring-inset ring-[#E5484D]/75 rounded-lg" />
+          <div className="pointer-events-none absolute inset-0 z-[15] ring-2 ring-inset ring-[#E5484D]/75 rounded-lg" />
         )}
         {recordingState === 'paused' && (
-          <div className="pointer-events-none absolute inset-0 ring-2 ring-inset ring-[#F5A524]/70 rounded-lg" />
+          <div className="pointer-events-none absolute inset-0 z-[15] ring-2 ring-inset ring-[#F5A524]/70 rounded-lg" />
         )}
 
         {/* Empty state when no display or camera source is active yet */}
